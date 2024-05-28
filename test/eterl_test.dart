@@ -697,6 +697,16 @@ void main() {
 
         expect(stream.transform(eterl.unpacker()), emitsDone);
       });
+
+      test('correctly decodes', () {
+        final stream = Stream.fromIterable([
+          [131, 97, 1],
+          [131, 97, 2],
+          [131, 97, 3],
+        ]);
+
+        expect(stream.transform(eterl.unpacker()), emitsInOrder([1, 2, 3]));
+      });
     });
   });
 
@@ -934,6 +944,29 @@ void main() {
 
     test('Empty list', () {
       expect([131, 106], equals(eterl.pack([])));
+    });
+
+    group('as StreamTransformer', () {
+      test('correctly closes', () {
+        final stream = Stream<Object>.empty();
+
+        expect(stream.transform(eterl.packer().cast()), emitsDone);
+      });
+
+      test('correctly encodes', () {
+        final stream = Stream.fromIterable([1, 2, 3]);
+
+        expect(
+          stream.transform(eterl.packer().cast()),
+          emitsInOrder(
+            [
+              [131, 97, 1],
+              [131, 97, 2],
+              [131, 97, 3],
+            ],
+          ),
+        );
+      });
     });
   });
 }

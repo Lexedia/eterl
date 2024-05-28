@@ -27,11 +27,12 @@ final class Eterl implements Codec<Object?, List<int>> {
     return encoder.encode(toEncode);
   }
 
-  /// Returns an [EterlDecoder] that can be used to decode data from Erlang.
-  EterlDecoder<T> unpacker<T extends Object?>() => _EterlDecoderImpl<T>();
+  /// Returns a converter that can be used to decode data from Erlang.
+  Converter<List<int>, T> unpacker<T extends Object?>() =>
+      _EterlDecoderImpl<T>();
 
-  /// Returns an [EterlEncoder] that can be used to encode data to Erlang.
-  EterlEncoder packer() => _EterlEncoderImpl();
+  /// Returns a converter that can be used to encode data to Erlang.
+  Converter<Object?, List<int>> packer() => _EterlEncoderImpl();
 
   @override
   Converter<Object?, List<int>> get encoder => _EterlEncoderImpl();
@@ -56,12 +57,7 @@ final class Eterl implements Codec<Object?, List<int>> {
   }
 }
 
-abstract class EterlEncoder extends Converter<Object?, List<int>> {}
-
-abstract class EterlDecoder<T> extends Converter<List<int>, T> {}
-
-class _EterlDecoderImpl<T> extends Converter<List<int>, T>
-    implements EterlDecoder<T> {
+class _EterlDecoderImpl<T> extends Converter<List<int>, T> {
   @override
   T convert(List<int> input) => eterl.unpack(input);
 
@@ -71,13 +67,12 @@ class _EterlDecoderImpl<T> extends Converter<List<int>, T>
   }
 }
 
-class _EterlEncoderImpl extends Converter<dynamic, List<int>>
-    implements EterlEncoder {
+class _EterlEncoderImpl extends Converter<Object?, List<int>> {
   @override
-  List<int> convert(dynamic input) => eterl.pack(input);
+  List<int> convert(Object? input) => eterl.pack(input);
 
   @override
-  Sink<dynamic> startChunkedConversion(Sink<List<int>> sink) {
+  Sink<Object?> startChunkedConversion(Sink<Object?> sink) {
     return _EterlEncoderConversionSink(sink);
   }
 }
@@ -98,11 +93,11 @@ Uint8List eterlPack<T extends Object?>(T toEncode,
     eterl.pack(toEncode, defaultBufferSize);
 
 class _EterlEncoderConversionSink implements ChunkedConversionSink<List<int>> {
-  final Sink<List<int>> _sink;
+  final Sink<Object?> _sink;
   _EterlEncoderConversionSink(this._sink);
 
   @override
-  void add(List<int> chunk) {
+  void add(Object? chunk) {
     _sink.add(eterl.pack(chunk));
   }
 
