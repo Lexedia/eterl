@@ -1,3 +1,9 @@
+# 1.1.0
+- `Eterl` now implements `Codec` and `Converter`.
+- Improved some performance issues.
+- Added benchmarks.
+- `Stream`s can now be transformed using `eterl.packer`.
+
 # 1.0.4
 - Close conversion sink when the underlying stream closes.
 
