@@ -15,7 +15,7 @@ class Decoder {
   Decoder(Uint8List buffer)
       : _buffer = buffer,
         _bytes = buffer.buffer.asByteData() {
-    final bufferVersion = _buffer.buffer.asByteData().getUint8(0);
+    final bufferVersion = _bytes.getUint8(0);
 
     if (bufferVersion != version) {
       throw Exception('The version is unsupported'

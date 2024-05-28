@@ -77,9 +77,9 @@ class Encoder {
       final keys = value.keys;
       _append32(keys.length);
 
-      for (var i = 0; i < keys.length; i++) {
-        _encodeString(keys.toList()[i].toString());
-        _encodeValue(value[keys.toList()[i]]);
+      for (final key in keys) {
+        _encodeString(key.toString());
+        _encodeValue(value[key]);
       }
 
       return;
@@ -133,6 +133,7 @@ class Encoder {
     if (value is bool) {
       // 'true' or 'false'
       _encodeAtom(value.toString());
+      return;
     }
 
     if (value is BigInt) {
@@ -179,8 +180,9 @@ class Encoder {
     _append8(atom.length);
 
     // atom is always ASCII ('true', 'false', or 'nil').
-    for (int i = 0; i < atom.length; i++) {
-      _buffer[_offset++] = atom.codeUnitAt(i);
+    final atomBytes = ascii.encode(atom);
+    for (int i = 0; i < atomBytes.length; i++) {
+      _buffer[_offset++] = atomBytes[i];
     }
   }
 

@@ -5,7 +5,7 @@ import 'package:eterl/src/decoder.dart';
 import 'package:eterl/src/encoder.dart';
 
 /// Eterl encoder and decoder.
-class Eterl {
+final class Eterl implements Codec<Object?, List<int>> {
   const Eterl._();
 
   /// Unpack encoded data from the Erlang External Term Format into a Dart object.
@@ -27,9 +27,36 @@ class Eterl {
     return encoder.encode(toEncode);
   }
 
-  /// Returns an [EterlDecoder] that can be used to decode data from the Erlang.
+  /// Returns an [EterlDecoder] that can be used to decode data from Erlang.
   EterlDecoder<T> unpacker<T extends Object?>() => _EterlDecoderImpl<T>();
+
+  /// Returns an [EterlEncoder] that can be used to encode data to Erlang.
+  EterlEncoder packer() => _EterlEncoderImpl();
+
+  @override
+  Converter<Object?, List<int>> get encoder => _EterlEncoderImpl();
+
+  @override
+  Converter<List<int>, Object?> get decoder => _EterlDecoderImpl<Object?>();
+
+  @override
+  Object? decode(List<int> toDecode) => unpack(toDecode);
+
+  @override
+  List<int> encode(Object? toEncode) => pack(toEncode);
+
+  @override
+  Codec<List<int>, R> fuse<R>(Codec<Object?, R> other) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Codec<List<int>, Object?> get inverted {
+    throw UnimplementedError();
+  }
 }
+
+abstract class EterlEncoder extends Converter<Object?, List<int>> {}
 
 abstract class EterlDecoder<T> extends Converter<List<int>, T> {}
 
@@ -40,7 +67,18 @@ class _EterlDecoderImpl<T> extends Converter<List<int>, T>
 
   @override
   ByteConversionSink startChunkedConversion(Sink<T> sink) {
-    return _EterlConversionSink<T>(sink);
+    return _EterlDecoderConversionSink<T>(sink);
+  }
+}
+
+class _EterlEncoderImpl extends Converter<dynamic, List<int>>
+    implements EterlEncoder {
+  @override
+  List<int> convert(dynamic input) => eterl.pack(input);
+
+  @override
+  Sink<dynamic> startChunkedConversion(Sink<List<int>> sink) {
+    return _EterlEncoderConversionSink(sink);
   }
 }
 
@@ -59,9 +97,24 @@ Uint8List eterlPack<T extends Object?>(T toEncode,
         [int defaultBufferSize = Encoder.defaultBufferSize]) =>
     eterl.pack(toEncode, defaultBufferSize);
 
-class _EterlConversionSink<T> extends ByteConversionSink {
+class _EterlEncoderConversionSink implements ChunkedConversionSink<List<int>> {
+  final Sink<List<int>> _sink;
+  _EterlEncoderConversionSink(this._sink);
+
+  @override
+  void add(List<int> chunk) {
+    _sink.add(eterl.pack(chunk));
+  }
+
+  @override
+  void close() {
+    _sink.close();
+  }
+}
+
+class _EterlDecoderConversionSink<T> extends ByteConversionSink {
   final Sink<T> _sink;
-  _EterlConversionSink(this._sink);
+  _EterlDecoderConversionSink(this._sink);
 
   @override
   void add(List<int> chunk) {
@@ -76,5 +129,6 @@ class _EterlConversionSink<T> extends ByteConversionSink {
   @override
   void addSlice(List<int> chunk, int startIndex, int endIndex, bool isLast) {
     if (isLast) close();
+    add(chunk.sublist(startIndex, endIndex));
   }
 }
