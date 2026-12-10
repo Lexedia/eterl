@@ -1,6 +1,6 @@
 name: eterl
 description: Eterl is a fast packer and unpacker for the External Term Erlang Format (version 131).
-version: 1.2.0
+version: 1.2.1
 repository: https://github.com/Lexedia/eterl
 issue_tracker: https://github.com/Lexedia/eterl/issues
 

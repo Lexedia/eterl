@@ -1,3 +1,6 @@
+## 1.2.1
+- fix a minor performance issue on dart2js to use the native `Uint8Array`.
+
 # 1.2.0
 - `int`s outside the signed 32-bit range were silently truncated 
 - negative big integers below the 64-bit range were unpacked clamped
