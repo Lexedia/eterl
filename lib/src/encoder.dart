@@ -1,200 +1,276 @@
-import 'dart:convert';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:eterl/src/constants.dart';
-import 'max_int_value.dart' if (dart.library.io) 'max_int_value_vm.dart';
+import 'constants.dart';
 
-class Encoder {
+/// Encodes values into the External Term Format.
+final class Encoder {
   static const int defaultBufferSize = 128;
 
-  late Uint8List _buffer;
-  late ByteData _bytes;
+  static const int _maxCachedSize = 64 * 1024;
+
+  /// An idle encoder whose buffer is reused by [pack].
+  ///
+  /// [pack] takes it out while encoding, so a reentrant call (for example from
+  /// a map key's `toString`) gets a fresh encoder rather than corrupting it.
+  static Encoder? _cached;
+
+  Uint8List _buffer;
+  ByteData _bytes;
   int _offset = 1;
 
-  Encoder([int defaultBufferSize = Encoder.defaultBufferSize]) {
-    _buffer = Uint8List(defaultBufferSize);
-    _bytes = _buffer.buffer.asByteData();
-    _bytes.setUint8(0, version);
+  Encoder([int defaultBufferSize = Encoder.defaultBufferSize])
+      : this._(Uint8List(defaultBufferSize < 16 ? 16 : defaultBufferSize));
+
+  Encoder._(Uint8List buffer)
+      : _buffer = buffer,
+        _bytes = ByteData.sublistView(buffer) {
+    buffer[0] = version;
   }
 
-  void _ensure(int size) {
-    final capacity = _buffer.length;
-    final minCapacity = _offset + size + 1;
-    if (minCapacity > capacity) {
-      final len = math.max(capacity * 2, minCapacity);
-      final oldBuffer = _buffer;
-      _buffer = Uint8List(len);
-      for (int i = 0; i < oldBuffer.length; i++) {
-        _buffer[i] = oldBuffer[i];
+  static Uint8List pack(Object? value,
+      [int defaultBufferSize = Encoder.defaultBufferSize]) {
+    final encoder = _cached ?? Encoder(defaultBufferSize);
+    _cached = null;
+
+    try {
+      if (encoder._buffer.length < defaultBufferSize) {
+        encoder._grow(defaultBufferSize);
       }
-      _bytes = _buffer.buffer.asByteData();
+      return encoder.encode(value);
+    } finally {
+      if (encoder._buffer.length <= _maxCachedSize) _cached = encoder;
     }
   }
 
-  void _append8(int value) {
-    _bytes.setUint8(_offset++, value);
-  }
-
-  void _append32(int value) {
-    _bytes.setUint32(_offset, value);
-    _offset += 4;
-  }
-
-  Uint8List encode(value) {
-    _encodeValue(value);
+  Uint8List encode(Object? value) {
+    _offset = 1;
+    _write(value);
     return _buffer.sublist(0, _offset);
   }
 
-  _encodeValue(value) {
+  @pragma('vm:prefer-inline')
+  void _ensure(int size) {
+    if (_offset + size > _buffer.length) _grow(_offset + size);
+  }
+
+  void _grow(int minCapacity) {
+    var capacity = _buffer.length * 2;
+    if (capacity < minCapacity) capacity = minCapacity;
+
+    final buffer = Uint8List(capacity)..setRange(0, _offset, _buffer);
+    _buffer = buffer;
+    _bytes = ByteData.sublistView(buffer);
+  }
+
+  void _write(Object? value) {
     if (value == null) {
-      _encodeAtom('nil');
-      return;
-    }
-
-    if (value is List) {
-      if (value.isEmpty) {
-        _ensure(1);
-        _append8(nilExt);
-        return;
-      }
-
-      _ensure(1 + 4 + 1);
-      _append8(listExt);
-      _append32(value.length);
-
-      for (var i = 0; i < value.length; i++) {
-        _encodeValue(value[i]);
-      }
-
-      _append8(nilExt);
-      return;
-    }
-
-    if (value is Map) {
-      _ensure(1 + 4);
-      _append8(mapExt);
-      final keys = value.keys;
-      _append32(keys.length);
-
-      for (final key in keys) {
-        _encodeString(key.toString());
-        _encodeValue(value[key]);
-      }
-
-      return;
-    }
-
-    if (value is String) {
-      _encodeString(value);
-      return;
-    }
-
-    if (value is num) {
-      if (value is int) {
-        if (value > -1 && value < 1 << 8) {
-          _ensure(1 + 1);
-          _append8(smallIntegerExt);
-          _append8(value);
-          return;
-        }
-
-        // Hello js 32 bits ints :3
-        if (const bool.fromEnvironment('dart.library.js_util')) {
-          if (value >= 1 << 31 && value < -(1 << 31)) {
-            _ensure(1 + 4);
-            _append8(integerExt);
-            _bytes.setInt32(_offset, value);
-            _offset += 4;
-            return;
-          }
-        } else {
-          // Max int value
-          if (value >= 1 << 63 && value < maxIntValue) {
-            _ensure(1 + 4);
-            _append8(integerExt);
-            _bytes.setInt32(_offset, value);
-            _offset += 4;
-            return;
-          }
-        }
-
-        _encodeBigInt(BigInt.from(value));
-        return;
-      }
-
-      _ensure(1 + 8);
-      _append8(newFloatExt);
-      _bytes.setFloat64(_offset, value.toDouble());
-      _offset += 8;
-      return;
-    }
-
-    if (value is bool) {
-      // 'true' or 'false'
-      _encodeAtom(value.toString());
-      return;
-    }
-
-    if (value is BigInt) {
-      _encodeBigInt(value);
-      return;
+      // 'nil'
+      _writeAtom(3, 0x6e, 0x69, 0x6c);
+    } else if (value is String) {
+      _writeString(value);
+    } else if (value is int) {
+      _writeInt(value);
+    } else if (value is Map) {
+      _writeMap(value);
+    } else if (value is List) {
+      _writeList(value);
+    } else if (value is bool) {
+      value
+          ? _writeAtom(4, 0x74, 0x72, 0x75, 0x65) // 'true'
+          : _writeAtom(5, 0x66, 0x61, 0x6c, 0x73, 0x65); // 'false'
+    } else if (value is double) {
+      _ensure(9);
+      _buffer[_offset] = newFloatExt;
+      _bytes.setFloat64(_offset + 1, value);
+      _offset += 9;
+    } else if (value is BigInt) {
+      _writeBigInt(value);
+    } else {
+      throw ArgumentError.value(
+          value, 'value', 'Cannot encode a ${value.runtimeType}');
     }
   }
 
-  void _encodeBigInt(BigInt value) {
-    _ensure(1 + 1 + 1);
-    _append8(smallBigExt);
+  void _writeAtom(int length, int c0, int c1, int c2,
+      [int c3 = 0, int c4 = 0]) {
+    _ensure(2 + length);
+    final b = _buffer;
+    final o = _offset;
+    b[o] = smallAtomUtf8Ext;
+    b[o + 1] = length;
+    b[o + 2] = c0;
+    b[o + 3] = c1;
+    b[o + 4] = c2;
+    if (length > 3) b[o + 5] = c3;
+    if (length > 4) b[o + 6] = c4;
+    _offset = o + 2 + length;
+  }
 
-    final byteLengthIndex = _offset++;
-    _append8(value < BigInt.zero ? 1 : 0);
-    var ull = value < BigInt.zero ? -value : value;
-    var byteLength = 0;
-    while (ull > BigInt.zero) {
+  void _writeHeader(int tag, int length) {
+    _ensure(5);
+    _buffer[_offset] = tag;
+    _bytes.setUint32(_offset + 1, length);
+    _offset += 5;
+  }
+
+  void _writeMap(Map<dynamic, dynamic> map) {
+    _writeHeader(mapExt, map.length);
+
+    map.forEach((key, value) {
+      _writeString(key is String ? key : key.toString());
+      _write(value);
+    });
+  }
+
+  void _writeList(List<dynamic> list) {
+    final length = list.length;
+    if (length == 0) {
       _ensure(1);
-      _append8((ull & BigInt.from(0xff)).toInt());
-      ull >>= 8;
-      byteLength++;
-    }
-
-    if (byteLength < 256) {
-      _bytes.setUint8(byteLengthIndex, byteLength);
+      _buffer[_offset++] = nilExt;
       return;
     }
 
-    _bytes.setUint8(byteLengthIndex - 1, largeBigExt);
-
-    _ensure(3);
-    for (var i = _offset; i >= byteLengthIndex; i--) {
-      _buffer[i + 3] = _buffer[i];
+    _writeHeader(listExt, length);
+    for (var i = 0; i < length; i++) {
+      _write(list[i]);
     }
 
-    _offset += 3;
-
-    _bytes.setUint32(byteLengthIndex, byteLength);
+    _ensure(1);
+    _buffer[_offset++] = nilExt;
   }
 
-  void _encodeAtom(String atom) {
-    _ensure(1 + 1 + atom.length);
-    _append8(smallAtomUtf8Ext);
-    _append8(atom.length);
+  void _writeString(String string) {
+    final length = string.length;
+    // UTF-8 needs at most 3 bytes per UTF-16 code unit.
+    _ensure(5 + 3 * length);
 
-    // atom is always ASCII ('true', 'false', or 'nil').
-    final atomBytes = ascii.encode(atom);
-    for (int i = 0; i < atomBytes.length; i++) {
-      _buffer[_offset++] = atomBytes[i];
+    final b = _buffer;
+    final start = _offset + 5;
+    var o = start;
+    var i = 0;
+
+    for (; i < length; i++) {
+      final c = string.codeUnitAt(i);
+      if (c >= 0x80) break;
+      b[o++] = c;
+    }
+
+    if (i < length) o = _writeUtf8(string, i, o);
+
+    b[_offset] = binaryExt;
+    _bytes.setUint32(_offset + 1, o - start);
+    _offset = o;
+  }
+
+  int _writeUtf8(String string, int i, int o) {
+    final b = _buffer;
+    final length = string.length;
+
+    for (; i < length; i++) {
+      var c = string.codeUnitAt(i);
+
+      if (c < 0x80) {
+        b[o++] = c;
+      } else if (c < 0x800) {
+        b[o++] = 0xc0 | (c >> 6);
+        b[o++] = 0x80 | (c & 0x3f);
+      } else if ((c & 0xfc00) == 0xd800 &&
+          i + 1 < length &&
+          (string.codeUnitAt(i + 1) & 0xfc00) == 0xdc00) {
+        c = 0x10000 + ((c & 0x3ff) << 10) + (string.codeUnitAt(++i) & 0x3ff);
+        b[o++] = 0xf0 | (c >> 18);
+        b[o++] = 0x80 | ((c >> 12) & 0x3f);
+        b[o++] = 0x80 | ((c >> 6) & 0x3f);
+        b[o++] = 0x80 | (c & 0x3f);
+      } else {
+        if ((c & 0xf800) == 0xd800) c = 0xfffd;
+        b[o++] = 0xe0 | (c >> 12);
+        b[o++] = 0x80 | ((c >> 6) & 0x3f);
+        b[o++] = 0x80 | (c & 0x3f);
+      }
+    }
+
+    return o;
+  }
+
+  void _writeInt(int value) {
+    if (value >= 0 && value <= 0xff) {
+      _ensure(2);
+      _buffer[_offset] = smallIntegerExt;
+      _buffer[_offset + 1] = value;
+      _offset += 2;
+    } else if (value >= -0x80000000 && value <= 0x7fffffff) {
+      _ensure(5);
+      _buffer[_offset] = integerExt;
+      _bytes.setInt32(_offset + 1, value);
+      _offset += 5;
+    } else if (jsNumbers) {
+      _writeBigInt(BigInt.from(value));
+    } else {
+      _writeSmallBig(value);
     }
   }
 
-  void _encodeString(String string) {
-    final encoded = utf8.encode(string);
-    final stringLength = encoded.length;
-    _ensure(1 + 4 + stringLength);
-    _append8(binaryExt);
-    _append32(stringLength);
-    for (int i = 0; i < encoded.length; i++) {
-      _buffer[_offset + i] = encoded[i];
+  void _writeSmallBig(int value) {
+    _ensure(3 + 8);
+    final b = _buffer;
+    final start = _offset;
+    b[start] = smallBigExt;
+    b[start + 2] = value < 0 ? 1 : 0;
+
+    var magnitude = value < 0 ? -value : value;
+    var o = start + 3;
+    while (magnitude != 0) {
+      b[o++] = magnitude & 0xff;
+      magnitude >>>= 8;
     }
-    _offset += stringLength;
+
+    b[start + 1] = o - start - 3;
+    _offset = o;
+  }
+
+  void _writeBigInt(BigInt value) {
+    if (!jsNumbers && value.isValidInt) {
+      _writeSmallBig(value.toInt());
+      return;
+    }
+
+    final negative = value.isNegative;
+    final magnitude = negative ? -value : value;
+    final length = (magnitude.bitLength + 7) >> 3;
+
+    _ensure(6 + length);
+    final b = _buffer;
+    var o = _offset;
+    if (length < 256) {
+      b[o] = smallBigExt;
+      b[o + 1] = length;
+      o += 2;
+    } else {
+      b[o] = largeBigExt;
+      _bytes.setUint32(o + 1, length);
+      o += 5;
+    }
+    b[o++] = negative ? 1 : 0;
+
+    _writeMagnitude(magnitude, o, length);
+    _offset = o + length;
+  }
+
+  // Splitting the value in halves takes O(n log n) time, where peeling off a
+  // byte at a time takes O(n^2); it is also several times faster than going through a `toRadixString(16)` c:
+  void _writeMagnitude(BigInt value, int offset, int length) {
+    if (length <= bigIntLeafBytes) {
+      var v = value.toInt();
+      for (var i = offset; i < offset + length; i++) {
+        _buffer[i] = v & 0xff;
+        v >>= 8;
+      }
+      return;
+    }
+
+    final low = length >> 1;
+    _writeMagnitude(value >> (low * 8), offset + low, length - low);
+    _writeMagnitude(value.toUnsigned(low * 8), offset, low);
   }
 }

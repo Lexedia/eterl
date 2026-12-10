@@ -1,80 +1,76 @@
-import 'dart:typed_data';
 import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:eterl/src/decoder.dart';
-import 'package:eterl/src/encoder.dart';
+import 'decoder.dart';
+import 'encoder.dart';
 
 /// Eterl encoder and decoder.
-final class Eterl implements Codec<Object?, List<int>> {
+final class Eterl extends Codec<Object?, List<int>> {
   const Eterl._();
 
   /// Unpack encoded data from the Erlang External Term Format into a Dart object.
   ///
   /// The decoded data is then returned as a Dart object.
   /// The type of the returned object is specified as [T].
+  ///
+  /// A [Uint8List] is decoded in place, without being copied; prefer using it if you want to avoid unnecessary copies.
   T unpack<T extends Object?>(List<int> toDecode) {
-    final decoder = Decoder(Uint8List.fromList(toDecode));
+    final buffer =
+        toDecode is Uint8List ? toDecode : _copy(toDecode, 0, toDecode.length);
 
-    return decoder.decode() as T;
+    return Decoder(buffer).decode() as T;
   }
 
   /// Pack a Dart object into the Erlang External Term Format.
   /// The encoded data is then returned as a [Uint8List].
+  ///
+  /// Throws an [ArgumentError] if [toEncode] is, or contains, a value that
+  /// cannot be encoded.
   Uint8List pack<T extends Object?>(T toEncode,
-      [int defaultBufferSize = Encoder.defaultBufferSize]) {
-    final encoder = Encoder(defaultBufferSize);
-
-    return encoder.encode(toEncode);
-  }
+          [int defaultBufferSize = Encoder.defaultBufferSize]) =>
+      Encoder.pack(toEncode, defaultBufferSize);
 
   /// Returns a converter that can be used to decode data from Erlang.
   Converter<List<int>, T> unpacker<T extends Object?>() =>
       _EterlDecoderImpl<T>();
 
   /// Returns a converter that can be used to encode data to Erlang.
-  Converter<Object?, List<int>> packer() => _EterlEncoderImpl();
+  Converter<Object?, List<int>> packer() => const _EterlEncoderImpl();
 
   @override
-  Converter<Object?, List<int>> get encoder => _EterlEncoderImpl();
+  Converter<Object?, List<int>> get encoder => const _EterlEncoderImpl();
 
   @override
-  Converter<List<int>, Object?> get decoder => _EterlDecoderImpl<Object?>();
+  Converter<List<int>, Object?> get decoder =>
+      const _EterlDecoderImpl<Object?>();
 
   @override
-  Object? decode(List<int> toDecode) => unpack(toDecode);
+  Object? decode(List<int> encoded) => unpack(encoded);
 
   @override
-  List<int> encode(Object? toEncode) => pack(toEncode);
-
-  @override
-  Codec<List<int>, R> fuse<R>(Codec<Object?, R> other) {
-    throw UnimplementedError();
-  }
-
-  @override
-  Codec<List<int>, Object?> get inverted {
-    throw UnimplementedError();
-  }
+  List<int> encode(Object? input) => pack(input);
 }
 
-class _EterlDecoderImpl<T> extends Converter<List<int>, T> {
+final class _EterlDecoderImpl<T> extends Converter<List<int>, T> {
+  const _EterlDecoderImpl();
+
   @override
   T convert(List<int> input) => eterl.unpack(input);
 
   @override
-  ByteConversionSink startChunkedConversion(Sink<T> sink) {
-    return _EterlDecoderConversionSink<T>(sink);
-  }
+  ByteConversionSink startChunkedConversion(Sink<T> sink) =>
+      _EterlDecoderConversionSink<T>(sink);
 }
 
-class _EterlEncoderImpl extends Converter<Object?, List<int>> {
+final class _EterlEncoderImpl extends Converter<Object?, List<int>> {
+  const _EterlEncoderImpl();
+
   @override
   List<int> convert(Object? input) => eterl.pack(input);
 
   @override
-  Sink<Object?> startChunkedConversion(Sink<Object?> sink) {
-    return _EterlEncoderConversionSink(sink);
-  }
+  Sink<Object?> startChunkedConversion(Sink<List<int>> sink) =>
+      _EterlEncoderConversionSink(sink);
 }
 
 /// Instance of the erlpack encoder and decoder.
@@ -92,38 +88,48 @@ Uint8List eterlPack<T extends Object?>(T toEncode,
         [int defaultBufferSize = Encoder.defaultBufferSize]) =>
     eterl.pack(toEncode, defaultBufferSize);
 
-class _EterlEncoderConversionSink implements ChunkedConversionSink<List<int>> {
-  final Sink<Object?> _sink;
+// A plain loop is several times faster than [Uint8List.fromList] or `setRange` for a generic `List<int>` on the VM.
+// see https://dartbug.com/56052
+Uint8List _copy(List<int> list, int start, int end) {
+  final bytes = Uint8List(end - start);
+  for (var i = start; i < end; i++) {
+    bytes[i - start] = list[i];
+  }
+  return bytes;
+}
+
+final class _EterlEncoderConversionSink
+    implements ChunkedConversionSink<Object?> {
+  final Sink<List<int>> _sink;
+
   _EterlEncoderConversionSink(this._sink);
 
   @override
-  void add(Object? chunk) {
-    _sink.add(eterl.pack(chunk));
-  }
+  void add(Object? chunk) => _sink.add(eterl.pack(chunk));
 
   @override
-  void close() {
-    _sink.close();
-  }
+  void close() => _sink.close();
 }
 
-class _EterlDecoderConversionSink<T> extends ByteConversionSink {
+final class _EterlDecoderConversionSink<T> extends ByteConversionSink {
   final Sink<T> _sink;
+
   _EterlDecoderConversionSink(this._sink);
 
   @override
-  void add(List<int> chunk) {
-    _sink.add(eterl.unpack<T>(chunk));
-  }
-
-  @override
-  void close() {
-    _sink.close();
-  }
+  void add(List<int> chunk) => _sink.add(eterl.unpack<T>(chunk));
 
   @override
   void addSlice(List<int> chunk, int startIndex, int endIndex, bool isLast) {
+    RangeError.checkValidRange(startIndex, endIndex, chunk.length);
+
+    add(chunk is Uint8List
+        ? Uint8List.sublistView(chunk, startIndex, endIndex)
+        : _copy(chunk, startIndex, endIndex));
+
     if (isLast) close();
-    add(chunk.sublist(startIndex, endIndex));
   }
+
+  @override
+  void close() => _sink.close();
 }

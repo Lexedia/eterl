@@ -1,4 +1,4 @@
 /// Library used to parse Erlang Term Format Packer.
-library eterl;
+library;
 
 export 'src/eterl.dart';
