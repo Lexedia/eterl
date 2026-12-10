@@ -180,12 +180,7 @@ final class Decoder {
       throw RangeError.range(length, 0, _buffer.length - _offset, 'length');
     }
 
-    final list = List<dynamic>.filled(length, null, growable: true);
-    for (var i = 0; i < length; i++) {
-      list[i] = decode();
-    }
-
-    return list;
+    return List<dynamic>.generate(length, (_) => decode(), growable: true);
   }
 
   Object? _decodeAtom(int length, bool isUtf8) {

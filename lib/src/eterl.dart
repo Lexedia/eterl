@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'constants.dart';
 import 'decoder.dart';
 import 'encoder.dart';
 
@@ -90,7 +91,13 @@ Uint8List eterlPack<T extends Object?>(T toEncode,
 
 // A plain loop is several times faster than [Uint8List.fromList] or `setRange` for a generic `List<int>` on the VM.
 // see https://dartbug.com/56052
+// On dart2js tho, `fromList` is a native `new Uint8Array(list)`
 Uint8List _copy(List<int> list, int start, int end) {
+  if (jsNumbers) {
+    return Uint8List.fromList(
+        start == 0 && end == list.length ? list : list.sublist(start, end));
+  }
+
   final bytes = Uint8List(end - start);
   for (var i = start; i < end; i++) {
     bytes[i - start] = list[i];
